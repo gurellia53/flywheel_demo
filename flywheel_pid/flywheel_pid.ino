@@ -35,7 +35,7 @@ constexpr double MAX_KP = 6.00;
 constexpr double MAX_KI = 6.00;
 constexpr double MAX_KD = 0.2;
 constexpr double MAX_KFF = 1.;
-constexpr double IZONE = 100;
+constexpr double IZONE = 1000;
 
 constexpr uint8_t MAX_OUTPUT = 255;
 
