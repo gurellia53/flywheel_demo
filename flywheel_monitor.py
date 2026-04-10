@@ -91,17 +91,10 @@ class PlottingCanvas(FigureCanvas):
         self.kff_vals = deque(maxlen=self.max_points)
         
         self.start_time = None
+        self._needs_redraw = False
         
-        # Set up lines for faster updating
-        self.line_sp = None
-        self.line_vel = None
-        self.line_out = None
-        self.line_kp = None
-        self.line_ki = None
-        self.line_kd = None
-        self.line_kff = None
-        
-    def update_plot(self, data):
+    def add_data(self, data):
+        """Ingest a data point (cheap, no drawing)."""
         if self.start_time is None:
             self.start_time = data['timestamp']
         
@@ -109,7 +102,7 @@ class PlottingCanvas(FigureCanvas):
         
         setpoint = 0.0
         motor_output = data.get('OUT', 0)
-        if(motor_output >= 0.0) :
+        if motor_output >= 0.0:
             setpoint = data.get('SP', 0)
         
         self.times.append(elapsed)
@@ -121,8 +114,13 @@ class PlottingCanvas(FigureCanvas):
         self.kd_vals.append(data.get('kD', 0))
         self.kff_vals.append(data.get('kFF', 0))
         
-        # Draw immediately, no throttling
-        self.draw_plots()
+        self._needs_redraw = True
+    
+    def refresh_if_needed(self):
+        """Called on a timer; only redraws when new data exists."""
+        if self._needs_redraw:
+            self._needs_redraw = False
+            self.draw_plots()
     
     def draw_plots(self):
         self.ax1.clear()
@@ -153,7 +151,7 @@ class PlottingCanvas(FigureCanvas):
         
         # Subplots_adjust to lock layout
         self.fig.subplots_adjust(left=0.08, right=0.95, top=0.95, bottom=0.08, hspace=0.3)
-        self.draw()
+        self.draw_idle()
 
 class FlywheelMonitor(QMainWindow):
     def __init__(self):
@@ -169,6 +167,11 @@ class FlywheelMonitor(QMainWindow):
         self.queue_timer = QTimer()
         self.queue_timer.timeout.connect(self.process_queue)
         self.queue_timer.start(50)  # Check queue every 50ms
+        
+        # Separate timer for plot redraws (throttled)
+        self.plot_timer = QTimer()
+        self.plot_timer.timeout.connect(self._refresh_plot)
+        self.plot_timer.start(150)  # Redraw at most ~7 fps
         
         self.init_ui()
         
@@ -288,7 +291,7 @@ class FlywheelMonitor(QMainWindow):
         self.status_label.setStyleSheet("color: red;")
     
     def on_data_received(self, data):
-        # Update data labels
+        # Update data labels only (data already buffered by process_queue)
         self.data_labels['Setpoint'].setText(f"{data.get('SP', 0):.2f}")
         self.data_labels['Measured Velocity'].setText(f"{data.get('VEL', 0):.2f}")
         self.data_labels['Motor Output'].setText(f"{data.get('OUT', 0):.2f}")
@@ -296,9 +299,6 @@ class FlywheelMonitor(QMainWindow):
         self.data_labels['kI'].setText(f"{data.get('kI', 0):.4f}")
         self.data_labels['kD'].setText(f"{data.get('kD', 0):.4f}")
         self.data_labels['kFF'].setText(f"{data.get('kFF', 0):.4f}")
-        
-        # Update plot
-        self.canvas.update_plot(data)
     
     def on_connection_status(self, connected):
         if not connected:
@@ -307,16 +307,31 @@ class FlywheelMonitor(QMainWindow):
             self.status_label.setStyleSheet("color: red;")
     
     def process_queue(self):
-        """Process queued data from serial thread in UI thread"""
+        """Process queued data from serial thread in UI thread.
+        Only update labels with the latest value; buffer all points for plotting."""
+        latest = None
+        count = 0
         while not self.data_queue.empty():
             try:
                 data = self.data_queue.get_nowait()
-                self.on_data_received(data)
+                self.canvas.add_data(data)
+                latest = data
+                count += 1
+                # Yield to event loop periodically so the window stays responsive
+                if count % 20 == 0:
+                    break
             except:
                 break
+        if latest:
+            self.on_data_received(latest)
+    
+    def _refresh_plot(self):
+        """Throttled plot redraw."""
+        self.canvas.refresh_if_needed()
     
     def closeEvent(self, event):
         self.queue_timer.stop()
+        self.plot_timer.stop()
         if self.serial_reader and self.serial_reader.running:
             self.serial_reader.disconnect()
         event.accept()
